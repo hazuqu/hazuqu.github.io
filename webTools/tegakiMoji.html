@@ -1,0 +1,567 @@
+
+
+<meta charset="utf-8">
+<title>手書き文字 🦉 HAZUQU</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+  (function(d) {
+    var config = {
+      kitId: 'sbu5ugs',
+      scriptTimeout: 3000,
+      async: true
+    },
+    h=d.documentElement,t=setTimeout(function(){h.className=h.className.replace(/\bwf-loading\b/g,"")+" wf-inactive";},config.scriptTimeout),tk=d.createElement("script"),f=false,s=d.getElementsByTagName("script")[0],a;h.className+=" wf-loading";tk.src='https://use.typekit.net/'+config.kitId+'.js';tk.async=true;tk.onload=tk.onreadystatechange=function(){a=this.readyState;if(f||a&&a!="complete"&&a!="loaded")return;f=true;clearTimeout(t);try{Typekit.load(config)}catch(e){}};s.parentNode.insertBefore(tk,s)
+  })(document);
+</script>
+<style>
+  body {
+    margin: 0;
+    height: 100vh;
+    display: flex;
+  }
+
+  .ボタン横並び {
+    display: flex;
+    gap: 10px;
+  }
+
+  #コントローラ {
+    display: flex;
+    flex-direction: column;
+    width: 320px;
+    gap: 10px;
+    padding: 10px;
+    overflow-y: auto;
+  }
+
+  #コントローラ .横並び {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+  }
+
+  #コントローラ textarea {
+    width: 100%;
+    height: 100px;
+    box-sizing: border-box;
+    resize: vertical;
+  }
+
+  #コントローラ input[type=number] {
+    width: 30px;
+  }
+
+  #コントローラ input[type=range] {
+    width: 100%;
+  }
+
+  #画面枠 {
+    overflow: auto;
+  }
+
+  #キャンバス {
+    display: block;
+  }
+</style>
+
+<div id="コントローラ">
+  <label>テキスト
+    <textarea id="歌詞入力">手書き文字</textarea>
+  </label>
+  <button id="録画">録画</button>
+  <label class="横並び"><input id="横書き" type="checkbox">横書き</label>
+  <label class="横並び"><input id="全行" type="checkbox">全行表示</label>
+  <label class="横並び"><input id="上揃え" type="checkbox">上揃え</label>
+  <label>サイズ <span><output id="出力_サイズ"></output>px</span>
+    <input id="調整_サイズ" type="range" min="40" max="160" value="90">
+  </label>
+  <label>文字間隔 <span><output id="出力_文字間隔"></output></span>
+    <input id="調整_文字間隔" type="range" min="0.7" max="2" step="0.01" value="1">
+  </label>
+  <label>行間 <span><output id="出力_行間"></output></span>
+    <input id="調整_行間" type="range" min="0.4" max="3" step="0.01" value="1">
+  </label>
+  <label>フレームレート <span><output id="出力_フレームレート"></output>fps</span>
+    <input id="調整_フレームレート" type="range" min="6" max="30" step="1" value="6">
+  </label>
+  <label>太さ <span><output id="出力_太さ"></output>px</span>
+    <input id="調整_太さ" type="range" min="1" max="14" step="0.1" value="2">
+  </label>
+  <label>ブレ <span><output id="出力_手ブレ"></output>px</span>
+    <input id="調整_手ブレ" type="range" min="0" max="16" value="2" step="2">
+  </label>
+  <label>雑さ <span><output id="出力_削減"></output></span>
+    <input id="調整_削減" type="range" min="0" max="100" value="20">
+  </label>
+  <label>フェードアウト <span><output id="出力_フェードアウト"></output></span>
+    <input id="調整_フェードアウト" type="range" min="0" max="100" value="60">
+  </label>
+  <label class="横並び">イン速度
+    <input id="調整_速度" type="number" min="0" max="20" step="0.1" value="2">秒
+  </label>
+  <label class="横並び">静止
+    <input id="静止" type="number" min="0" max="60" step="0.1" value="1">秒
+  </label>
+  <label class="横並び">アウト速度
+    <input id="調整_フェードアウト速度" type="number" min="0" max="10" step="0.1" value="2">秒
+  </label>
+  <label>フォント <input id="フォント選択" type="file" accept=".ttf,.otf,.woff,.woff2"></label>
+</div>
+<div id="画面枠"><canvas id="キャンバス"></canvas></div>
+
+<script>
+  const BLANK_SEC = 0.2;
+  const STROKE_GAP = 40;
+  const CHAR_GAP = 90;
+  const LINK_TOLERANCE = 80;
+  const TANGENT_LEN = 7;
+  const NOISE_CHUNK = 15;
+  const REDUCE_MAX = 14;
+  const RIVER_BRIDGE = 14;
+  const RIVER_LEAD = 0.5;
+  const COL_PITCH = 1.35;
+  const MARGIN = 60;
+  const GLYPH_RES = 200;
+  const STORE_KEY = 'tracing-settings';
+  const VERT_PUNCT = '、。，．';
+
+  const lyrics = document.getElementById('歌詞入力');
+  const paper = document.getElementById('キャンバス');
+  const g = paper.getContext('2d');
+  const recordButton = document.getElementById('録画');
+  const RECORD_LABEL = '録画'
+  const writeHorizontal = document.getElementById('横書き');
+  const holdInput = document.getElementById('静止');
+  const sideBySide = document.getElementById('全行');
+  const topAlign = document.getElementById('上揃え');
+
+  const ui = { speed: document.getElementById('調整_速度'), fade: document.getElementById('調整_フェードアウト速度') };
+  for (const [key, id] of [['size', 'サイズ'], ['pitch', '文字間隔'], ['lead', '行間'], ['fps', 'フレームレート'], ['width', '太さ'], ['jitter', '手ブレ'], ['noise', '削減'], ['river', 'フェードアウト']]) {
+    const input = document.getElementById('調整_' + id), out = document.getElementById('出力_' + id);
+    ui[key] = input;
+    const sync = () => out.textContent = input.value;
+    input.addEventListener('input', sync);
+    sync();
+  }
+
+  // 2点距離
+  function dist(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
+
+  // ポリライン全長
+  function polyLength(pts) { let sum = 0; for (let i = 1; i < pts.length; i++) sum += dist(pts[i - 1], pts[i]); return sum; }
+
+  // 文字をポリライン化し書き順もどきをソート
+  const skeletonCache = new Map();
+  function getSkeleton(ch) {
+    const vert = !writeHorizontal.checked && VERT_PUNCT.includes(ch);
+    const key = ch + (vert ? '縦' : '');
+    if (skeletonCache.has(key)) return skeletonCache.get(key);
+    const FILL = 0.82, EPS = 1.4;
+    const size = GLYPH_RES;
+    const off = document.createElement('canvas'); off.width = off.height = size;
+    const c = off.getContext('2d');
+    const draw = (dx, dy) => {
+      c.fillStyle = '#000'; c.fillRect(0, 0, size, size);
+      c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.font = fontSpec(Math.round(size * FILL));
+      c.fillText(ch, size / 2 + dx, size / 2 + dy);
+      return c.getImageData(0, 0, size, size).data;
+    };
+    let px = draw(0, 0);
+    if (vert) {
+      let x0 = size, y0 = size, x1 = 0, y1 = 0;
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (px[(y * size + x) * 4] > 128) {
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+      if (x1 >= x0) px = draw(size - (x0 + x1), size - (y0 + y1));
+    }
+    const grid = new Uint8Array(size * size);
+    for (let i = 0; i < size * size; i++) grid[i] = px[i * 4] > 128 ? 1 : 0;
+    zhangSuen(grid, size);
+    const strokes = traceSkeleton(grid, size).map(p => douglasPeucker(p, EPS)).filter(p => p.length >= 2);
+    for (const s of strokes) {
+      const head = s[0], tail = s[s.length - 1];
+      const dx = tail[0] - head[0], dy = tail[1] - head[1];
+      if (Math.abs(dx) > Math.abs(dy) ? dx < 0 : dy < 0) s.reverse();
+    }
+    strokes.sort((a, b) => { const dy = a[0][1] - b[0][1]; return Math.abs(dy) > size * 0.12 ? dy : a[0][0] - b[0][0]; });
+    skeletonCache.set(key, strokes);
+    return strokes;
+  }
+
+  // Zhang-Suen
+  function zhangSuen(grid, size) {
+    const at = (x, y) => (x < 0 || y < 0 || x >= size || y >= size) ? 0 : grid[y * size + x];
+    const doomed = [];
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let step = 0; step < 2; step++) {
+        doomed.length = 0;
+        for (let y = 1; y < size - 1; y++) for (let x = 1; x < size - 1; x++) {
+          if (!grid[y * size + x]) continue;
+          const p2 = at(x, y - 1), p3 = at(x + 1, y - 1), p4 = at(x + 1, y), p5 = at(x + 1, y + 1), p6 = at(x, y + 1), p7 = at(x - 1, y + 1), p8 = at(x - 1, y), p9 = at(x - 1, y - 1);
+          const around = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
+          if (around < 2 || around > 6) continue;
+          const ring = [p2, p3, p4, p5, p6, p7, p8, p9, p2];
+          let rises = 0; for (let i = 0; i < 8; i++) if (ring[i] === 0 && ring[i + 1] === 1) rises++;
+          if (rises !== 1) continue;
+          if (step === 0) { if (p2 * p4 * p6 || p4 * p6 * p8) continue; }
+          else { if (p2 * p4 * p8 || p2 * p6 * p8) continue; }
+          doomed.push(y * size + x);
+        }
+        if (doomed.length) { changed = true; for (const i of doomed) grid[i] = 0; }
+      }
+    }
+  }
+
+  // 節点の間の辺に分解しヒゲを捨てて繋ぐ
+  function traceSkeleton(grid, size) {
+    const SPUR_LEN = 3;
+    const key = (x, y) => y * size + x;
+    const neighbors = (x, y) => {
+      const found = [];
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const nx = x + dx, ny = y + dy;
+        if (nx >= 0 && ny >= 0 && nx < size && ny < size && grid[key(nx, ny)]) found.push([nx, ny]);
+      }
+      return found;
+    };
+    const degree = new Map(), filled = [];
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (grid[key(x, y)]) { filled.push([x, y]); degree.set(key(x, y), neighbors(x, y).length); }
+    const seen = new Set(), edgeId = (a, b) => a < b ? a + '_' + b : b + '_' + a;
+    const walk = (sx, sy, px, py, cx, cy, pts) => {
+      pts.push([cx, cy]);
+      seen.add(edgeId(key(px, py), key(cx, cy)));
+      const done = { pts, a: key(sx, sy), b: key(cx, cy) };
+      if (degree.get(key(cx, cy)) !== 2) return done;
+      const ahead = neighbors(cx, cy).filter(([ax, ay]) => !(ax === px && ay === py));
+      return ahead.length ? walk(sx, sy, cx, cy, ahead[0][0], ahead[0][1], pts) : done;
+    };
+    let edges = [];
+    for (const [x, y] of filled) {
+      if (degree.get(key(x, y)) === 2) continue;
+      for (const [nx, ny] of neighbors(x, y)) if (!seen.has(edgeId(key(x, y), key(nx, ny)))) edges.push(walk(x, y, x, y, nx, ny, [[x, y]]));
+    }
+    for (const [x, y] of filled) {
+      const around = neighbors(x, y);
+      if (around.length && !seen.has(edgeId(key(x, y), key(around[0][0], around[0][1])))) edges.push(walk(x, y, x, y, around[0][0], around[0][1], [[x, y]]));
+    }
+    const ends = new Map(), bump = k => ends.set(k, (ends.get(k) || 0) + 1);
+    for (const e of edges) { bump(e.a); bump(e.b); }
+    edges = edges.filter(e => !((ends.get(e.a) === 1 || ends.get(e.b) === 1) && polyLength(e.pts) < SPUR_LEN));
+    return edges.length ? linkEdges(edges, size) : [];
+  }
+
+  // 節点を統合
+  function linkEdges(edges, size) {
+    const MERGE_RADIUS = 3;
+    const nodes = [...new Set(edges.flatMap(e => [e.a, e.b]))];
+    const parent = new Map(nodes.map(k => [k, k]));
+    const root = k => { while (parent.get(k) !== k) { parent.set(k, parent.get(parent.get(k))); k = parent.get(k); } return k; };
+    const coord = k => [k % size, Math.floor(k / size)];
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const [ax, ay] = coord(nodes[i]), [bx, by] = coord(nodes[j]);
+      if (Math.hypot(ax - bx, ay - by) <= MERGE_RADIUS) parent.set(root(nodes[i]), root(nodes[j]));
+    }
+    for (const e of edges) { e.a = root(e.a); e.b = root(e.b); }
+    edges = edges.filter(e => e.a !== e.b || polyLength(e.pts) > MERGE_RADIUS * 3);
+    if (!edges.length) return [];
+    const limit = -Math.cos(LINK_TOLERANCE * Math.PI / 180);
+    const tangent = (edge, side) => {
+      const pts = side === 0 ? edge.pts : edge.pts.slice().reverse();
+      let far = pts[0], run = 0;
+      for (let i = 1; i < pts.length; i++) { far = pts[i]; run += dist(pts[i - 1], pts[i]); if (run >= TANGENT_LEN) break; }
+      const dx = far[0] - pts[0][0], dy = far[1] - pts[0][1], len = Math.hypot(dx, dy) || 1;
+      return [dx / len, dy / len];
+    };
+    const endsAt = new Map();
+    edges.forEach((edge, i) => {
+      for (const side of [0, 1]) {
+        const k = side === 0 ? edge.a : edge.b;
+        if (!endsAt.has(k)) endsAt.set(k, []);
+        endsAt.get(k).push({ i, side });
+      }
+    });
+    const mate = new Map(), endId = (i, side) => i + ':' + side;
+    for (const [, list] of endsAt) {
+      if (list.length < 2) continue;
+      const dirs = list.map(en => tangent(edges[en.i], en.side));
+      const pairs = [];
+      for (let a = 0; a < list.length; a++) for (let b = a + 1; b < list.length; b++) pairs.push([dirs[a][0] * dirs[b][0] + dirs[a][1] * dirs[b][1], a, b]);
+      pairs.sort((p, q) => p[0] - q[0]);
+      const used = new Set();
+      for (const [dot, a, b] of pairs) {
+        if (dot > limit) break;
+        if (used.has(a) || used.has(b)) continue;
+        used.add(a); used.add(b);
+        mate.set(endId(list[a].i, list[a].side), list[b]);
+        mate.set(endId(list[b].i, list[b].side), list[a]);
+      }
+    }
+    const taken = new Set(), strokes = [];
+    const chain = (i, side, out) => {
+      if (taken.has(i)) return out;
+      taken.add(i);
+      const pts = side === 0 ? edges[i].pts : edges[i].pts.slice().reverse();
+      const tail = out[out.length - 1];
+      const joined = (tail && tail[0] === pts[0][0] && tail[1] === pts[0][1]) ? out.concat(pts.slice(1)) : out.concat(pts);
+      const next = mate.get(endId(i, side ^ 1));
+      return next ? chain(next.i, next.side, joined) : joined;
+    };
+    edges.forEach((edge, i) => { for (const side of [0, 1]) if (!mate.has(endId(i, side)) && !taken.has(i)) strokes.push(chain(i, side, [])); });
+    edges.forEach((edge, i) => { if (!taken.has(i)) strokes.push(chain(i, 0, [])); });
+    return strokes;
+  }
+
+  // Douglas-Peucker
+  function douglasPeucker(pts, eps) {
+    if (pts.length < 3) return pts;
+    const head = pts[0], tail = pts[pts.length - 1];
+    let worst = 0, at = 0;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const dx = tail[0] - head[0], dy = tail[1] - head[1], sq = dx * dx + dy * dy;
+      let gap;
+      if (!sq) gap = dist(pts[i], head);
+      else {
+        const t = Math.max(0, Math.min(1, ((pts[i][0] - head[0]) * dx + (pts[i][1] - head[1]) * dy) / sq));
+        gap = Math.hypot(head[0] + t * dx - pts[i][0], head[1] + t * dy - pts[i][1]);
+      }
+      if (gap > worst) { worst = gap; at = i; }
+    }
+    return worst > eps ? douglasPeucker(pts.slice(0, at + 1), eps).slice(0, -1).concat(douglasPeucker(pts.slice(at), eps)) : [head, tail];
+  }
+
+  // 速記の乱数を15点ぐらいで振り直し
+  let paperW = 0, paperH = 0;
+  function buildLayout(lines, base, noise) {
+    const cell = +ui.size.value, scale = cell / GLYPH_RES;
+    const pitch = cell * (+ui.pitch.value), linePitch = cell * COL_PITCH * (+ui.lead.value);
+    const yoko = writeHorizontal.checked;
+    const raw = [];
+    let charIndex = 0;
+    lines.forEach((line, li) => {
+      const chars = [...line];
+      const lineCenter = yoko ? MARGIN + linePitch * (li + 0.5) : paperW - MARGIN - linePitch * (li + 0.5);
+      const start = topAlign.checked ? MARGIN : ((yoko ? paperW : paperH) - chars.length * pitch) / 2;
+      chars.forEach((ch, i) => {
+        if (ch.trim() === '') return;
+        const cx = yoko ? start + pitch * (i + 0.5) : lineCenter;
+        const cy = yoko ? lineCenter : start + pitch * (i + 0.5);
+        const x = cx - cell / 2, y = cy - cell / 2;
+        for (const s of getSkeleton(ch)) raw.push({ pts: s.map(([px, py]) => [x + px * scale, y + py * scale]), at: charIndex });
+        charIndex++;
+      });
+    });
+    const merged = [];
+    const totalPts = raw.reduce((n, s) => n + s.pts.length, 0) || 1;
+    let current = null, seen = 0, nextChunk = 0, river = 0;
+    for (const s of raw) {
+      if (seen >= nextChunk) {
+        river = Math.min(100, Math.max(0, base - (+ui.river.value) * RIVER_LEAD * (seen / totalPts)) + Math.random() * noise);
+        nextChunk += NOISE_CHUNK;
+      }
+      seen += s.pts.length;
+      const pts = douglasPeucker(s.pts, 0.6 + river / 100 * REDUCE_MAX);
+      const reach = river <= 0 ? 0 : Math.pow(river / 100, 2) * cell * RIVER_BRIDGE;
+      if (current && dist(current.pts[current.pts.length - 1], pts[0]) <= reach) current.pts = current.pts.concat(pts);
+      else { current = { pts: pts.slice(), at: s.at }; merged.push(current); }
+    }
+    const parts = merged.map(s => ({ pts: s.pts, len: polyLength(s.pts), at: s.at, gap: 0 }));
+    for (let i = 0; i < parts.length; i++) parts[i].gap = (i + 1 < parts.length && parts[i + 1].at !== parts[i].at) ? CHAR_GAP : STROKE_GAP;
+    return parts;
+  }
+
+  // 配置列のうち長さの区間だけを描く
+  function drawRange(parts, from, to) {
+    g.clearRect(0, 0, paper.width, paper.height);
+    g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = '#1a1a1a';
+    g.lineWidth = +ui.width.value;
+    let acc = 0;
+    for (const s of parts) {
+      const a = Math.max(from, acc), b = Math.min(to, acc + s.len);
+      if (b > a && s.len > 0) drawStroke(s, (a - acc) / s.len, (b - acc) / s.len);
+      acc += s.len + s.gap;
+    }
+  }
+
+  // 1本のストロークに手ブレを載せてf1まで描く
+  function drawStroke(stroke, f0, f1) {
+    const STEPS = 6;
+    const jitter = +ui.jitter.value;
+    const pts = jitter ? stroke.pts.map(p => [p[0] + (Math.random() * 2 - 1) * jitter, p[1] + (Math.random() * 2 - 1) * jitter]) : stroke.pts;
+    let dense = [pts[0]];
+    if (pts.length >= 3) {
+      for (let i = 1; i < pts.length - 1; i++) {
+        const m0 = [(pts[i - 1][0] + pts[i][0]) / 2, (pts[i - 1][1] + pts[i][1]) / 2];
+        const m1 = [(pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2];
+        for (let s = 1; s <= STEPS; s++) {
+          const t = s / STEPS, u = 1 - t;
+          dense.push([u * u * m0[0] + 2 * u * t * pts[i][0] + t * t * m1[0], u * u * m0[1] + 2 * u * t * pts[i][1] + t * t * m1[1]]);
+        }
+      }
+      dense.push(pts[pts.length - 1]);
+    } else dense = pts;
+    const total = polyLength(dense), from = f0 * total, to = f1 * total;
+    g.beginPath();
+    let acc = 0, started = false;
+    for (let i = 1; i < dense.length; i++) {
+      const p0 = dense[i - 1], p1 = dense[i], seg = dist(p0, p1);
+      const a = Math.max(from, acc), b = Math.min(to, acc + seg);
+      if (b > a) {
+        const ta = (a - acc) / (seg || 1), tb = (b - acc) / (seg || 1);
+        if (!started) { g.moveTo(p0[0] + (p1[0] - p0[0]) * ta, p0[1] + (p1[1] - p0[1]) * ta); started = true; }
+        g.lineTo(p0[0] + (p1[0] - p0[0]) * tb, p0[1] + (p1[1] - p0[1]) * tb);
+      }
+      acc += seg;
+    }
+    if (started) g.stroke();
+  }
+
+  // 経過秒を0〜1の進捗にする。秒数0なら最初のフレームで完了させる
+  function progress(elapsed, sec) {
+    return sec > 0 ? Math.min(1, elapsed / sec) : 1;
+  }
+
+  // 描画
+  function createSequence() {
+    const lines = lyrics.value.replace(/\r/g, '').split('\n').filter(s => s.trim() !== '');
+    if (!lines.length) return null;
+    const groups = sideBySide.checked ? [lines] : lines.map(line => [line]);
+    const maxChars = Math.max(...lines.map(s => [...s].length));
+    const lineCount = sideBySide.checked ? lines.length : 1;
+    const cell = +ui.size.value, pitch = cell * (+ui.pitch.value), linePitch = cell * COL_PITCH * (+ui.lead.value);
+    if (writeHorizontal.checked) { paperW = MARGIN * 2 + maxChars * pitch; paperH = MARGIN * 2 + lineCount * linePitch; }
+    else { paperW = MARGIN * 2 + lineCount * linePitch; paperH = MARGIN * 2 + maxChars * pitch; }
+    const dpr = window.devicePixelRatio || 1;
+    paper.width = paperW * dpr; paper.height = paperH * dpr;
+    paper.style.width = paperW + 'px'; paper.style.height = paperH + 'px';
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const eraseTo = +ui.river.value;
+    const totalOf = parts => parts.reduce((sum, p) => sum + p.len + p.gap, 0) || 1;
+    const shaped = base => buildLayout(groups[index], base, +ui.noise.value);
+    let index = 0, phase = 'write', since = null;
+    return t => {
+      if (since === null) since = t;
+      const e = t - since;
+      if (phase === 'write') {
+        const parts = shaped(0), ratio = progress(e, +ui.speed.value);
+        drawRange(parts, 0, ratio * totalOf(parts));
+        if (ratio >= 1) { phase = 'hold'; since = t; }
+      } else if (phase === 'hold') {
+        const parts = shaped(0), wait = +holdInput.value;
+        drawRange(parts, 0, totalOf(parts));
+        if (e >= wait) { phase = 'erase'; since = t; }
+      } else if (phase === 'erase') {
+        const fade = +ui.fade.value, ratio = progress(e, fade), parts = shaped(ratio * eraseTo), total = totalOf(parts);
+        drawRange(parts, ratio * total, total);
+        if (e >= fade) { phase = 'blank'; since = t; }
+      } else {
+        g.clearRect(0, 0, paper.width, paper.height);
+        if (e >= BLANK_SEC) {
+          index++;
+          if (index >= groups.length) return false;
+          phase = 'write'; since = t;
+        }
+      }
+      return true;
+    };
+  }
+
+  // プレビュー。終端まで来たら組み直してループする
+  let rafId = 0, recording = false;
+  async function preview() {
+    cancelAnimationFrame(rafId);
+    if (recording) return;
+    await loadGlyphs();
+    let frame = createSequence();
+    let last = -1;
+    const loop = rt => {
+      const fps = +ui.fps.value;
+      const step = Math.floor(rt / 1000 * fps);
+      if (step !== last) { last = step; if (frame(step / fps) === false) frame = createSequence(); }
+      rafId = requestAnimationFrame(loop);
+    };
+    if (frame) rafId = requestAnimationFrame(loop);
+  }
+
+  // 操作盤の値をlocalStorageへ
+  function settings() {
+    const fields = [...document.querySelectorAll('#コントローラ input:not([type=file])')];
+    const save = () => localStorage.setItem(STORE_KEY, JSON.stringify(
+      Object.fromEntries(fields.map(el => [el.id, el.type === 'checkbox' ? el.checked : el.value]))));
+    const saved = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+    for (const el of fields) {
+      if (el.id in saved) {
+        if (el.type === 'checkbox') el.checked = saved[el.id];
+        else el.value = saved[el.id];
+        el.dispatchEvent(new Event('input'));
+      }
+      el.addEventListener('change', save);
+    }
+  }
+
+  // 録画。PNG連番を1フォルダにまとめたzipをダウンロードする
+  async function record() {
+    const MAX_FRAMES = 20000;
+    cancelAnimationFrame(rafId);
+    recording = true;
+    await loadGlyphs();
+    const frame = createSequence();
+    if (!frame) { recording = false; return; }
+    const name = (lyrics.value.split('\n').find(s => s.trim() !== '') || '連番').trim().replace(/[\\\/:*?"<>|]/g, '_');
+    const zip = new JSZip();
+    const fps = +ui.fps.value;
+    let t = 0, count = 0, last = -1;
+    while (count <= MAX_FRAMES) {
+      const step = Math.floor(t * fps + 1e-9);
+      if (step !== last) { last = step; if (frame(step / fps) === false) break; }
+      const url = paper.toDataURL('image/png');
+      zip.file(name + '/frame_' + String(count).padStart(5, '0') + '.png', url.slice(url.indexOf(',') + 1), { base64: true });
+      count++; t += 1 / fps;
+      recordButton.textContent = `${count}コマ`;
+      await new Promise(r => setTimeout(r));
+    }
+    recordButton.textContent = `zip作成中`;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await zip.generateAsync({ type: 'blob' }));
+    link.download = name + '.zip';
+    link.click();
+    URL.revokeObjectURL(link.href);
+    recordButton.textContent = `完`;
+    setTimeout(() => recordButton.textContent = RECORD_LABEL, 1000);
+    recording = false;
+    preview();
+  }
+
+  // フォント
+  let fontFamily = 'tk-takumi-okiraku-markertai';
+  function fontSpec(px) {
+    const faces = [...document.fonts].filter(f => f.family === fontFamily);
+    const face = faces.find(f => f.weight === '400') || faces[0];
+    return (face ? face.weight : 'normal') + ' ' + px + 'px "' + fontFamily + '"';
+  }
+  async function loadGlyphs() {
+    const known = () => [...document.fonts].some(f => f.family === fontFamily);
+    for (let i = 0; i < 30 && !known(); i++) await new Promise(r => setTimeout(r, 100));
+    if (!known()) { console.warn('書体を取得できません: ' + fontFamily); return; }
+    await document.fonts.load(fontSpec(100), lyrics.value);
+  }
+  document.getElementById('フォント選択').addEventListener('change', async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      document.fonts.add(await new FontFace('フォントファイル', await file.arrayBuffer()).load());
+      fontFamily = 'フォントファイル';
+      skeletonCache.clear();
+      preview();
+    } catch (err) { }
+  });
+  
+  document.getElementById('録画').addEventListener('click', record);
+  for (const el of document.querySelectorAll('#コントローラ input:not([type=file])')) el.addEventListener('change', preview);
+  lyrics.addEventListener('input', preview);
+  settings();
+  preview();
+</script>
